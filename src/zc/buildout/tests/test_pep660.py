@@ -116,6 +116,42 @@ eggs = aaa_pkg
                       if d.endswith('.dist-info')]
         self.assertEqual(dist_infos, [])
 
+    def test_develop_setuptools_package_dir_script_path(self):
+        """Scripts can import a setuptools package with a custom package_dir.
+
+        The egg-info ends up in 'lib', not at the egg-link target, so the
+        metadata and finder must still be copied to develop-eggs.
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('bbb_pkg')
+        self.mkdir('bbb_pkg', 'lib')
+        self.mkdir('bbb_pkg', 'lib', 'bbb_pkg')
+        self.write('bbb_pkg', 'lib', 'bbb_pkg', '__init__.py',
+                   'def main(): print("Hello from bbb_pkg")\n')
+        self.write('bbb_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='bbb_pkg',
+    version='1.0',
+    package_dir={'': 'lib'},
+    packages=['bbb_pkg'],
+    entry_points={'console_scripts': ['bbb = bbb_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = bbb_pkg
+parts = bbb
+
+[bbb]
+recipe = zc.recipe.egg
+eggs = bbb_pkg
+""")
+        output = self.system(os.path.join('bin', 'buildout'))
+        self.assertIn("Generated script", output)
+        self.assertIn('Hello from bbb_pkg',
+                      self.system(os.path.join('bin', 'bbb')))
+
 
 if __name__ == '__main__':
     unittest.main()

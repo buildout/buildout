@@ -1232,7 +1232,7 @@ def _rm(*paths):
 
 
 def _create_egg_link(directory, dest, egg_name):
-    """Create egg-link file.
+    """Create egg-link file.  Return the egg-link and the egg path in it.
 
     setuptools 80 basically removes its own 'setup.py develop' code, and
     replaces it with 'pip install -e' (which then calls setuptools again,
@@ -1268,7 +1268,7 @@ def _create_egg_link(directory, dest, egg_name):
     egg_link = os.path.join(dest, egg_name) + '.egg-link'
     with open(egg_link, "w") as myfile:
         myfile.write(contents)
-    return egg_link
+    return egg_link, egg_path
 
 
 def _copyeggs(src, dest, suffix, undo):
@@ -1450,7 +1450,7 @@ def develop(setup, dest,
 
         # For newer setuptools (80+) or other PEP 660 backends, we create an
         # .egg-link file ourselves.
-        egg_link = _create_egg_link(directory, dest, egg_name)
+        egg_link, egg_path = _create_egg_link(directory, dest, egg_name)
         logger.debug("Successfully made editable install: %s", egg_link)
 
         # setuptools leaves an .egg-info in the source directory, so the
@@ -1459,8 +1459,6 @@ def develop(setup, dest,
         # when the .egg-link works: we would get the same develop dist twice
         # and might pick the one in `dest`, which scripts cannot import.
         # See https://github.com/buildout/buildout/issues/782
-        with open(egg_link) as f:
-            egg_path = f.readline().strip()
         if not any(pkg_resources.find_distributions(egg_path, only=True)):
             _copy_metadata(tmp3, dest, undo)
 
