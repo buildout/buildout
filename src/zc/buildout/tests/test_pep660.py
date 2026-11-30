@@ -152,6 +152,61 @@ eggs = bbb_pkg
         self.assertIn('Hello from bbb_pkg',
                       self.system(os.path.join('bin', 'bbb')))
 
+    def test_develop_ignores_stale_egg_info(self):
+        """A stale .egg-info in the source checkout does not hide the metadata.
+
+        It could be left over from the time before the project switched to
+        another build backend.
+        """
+        self.mkdir('stale_pkg')
+        self.mkdir('stale_pkg', 'stale_pkg')
+        self.write('stale_pkg', 'stale_pkg', '__init__.py', '')
+        self.mkdir('stale_pkg', 'stale_pkg.egg-info')
+        self.write('stale_pkg', 'stale_pkg.egg-info', 'PKG-INFO',
+                   'Metadata-Version: 2.1\nName: stale_pkg\nVersion: 1.0\n')
+        self.write('stale_pkg', 'pyproject.toml', """
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stale_pkg"
+version = "2.0"
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = stale_pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, ['stale_pkg-2.0.dist-info'])
+
+    def test_develop_setuptools_dotted_name(self):
+        """The .egg-info of a project with a dotted name counts as current.
+
+        The .egg-info is named 'aaa.pkg', the built .dist-info 'aaa_pkg'.
+        """
+        self.mkdir('aaa.pkg')
+        self.mkdir('aaa.pkg', 'aaapkg')
+        self.write('aaa.pkg', 'aaapkg', '__init__.py', '')
+        self.write('aaa.pkg', 'setup.py', """
+from setuptools import setup
+setup(name='aaa.pkg', version='1.0', packages=['aaapkg'])
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = aaa.pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, [])
+
 
 if __name__ == '__main__':
     unittest.main()

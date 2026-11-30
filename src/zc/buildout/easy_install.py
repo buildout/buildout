@@ -1311,6 +1311,25 @@ def _copy_metadata(src, dest, undo):
         os.rename(old, new)
 
 
+def _has_current_metadata(egg_path, built):
+    """Does `egg_path` contain the metadata of the project built in `built`?
+
+    A dist merely being there is not enough: it could be a stale .egg-info
+    left over from an earlier build with another build backend.  So compare
+    name and version with the freshly built metadata.
+    """
+    def ident(dist):
+        name = re.sub(r'[-_.]+', '-', dist.project_name).lower()
+        return name, dist.parsed_version
+
+    current = {
+        ident(dist)
+        for dist in pkg_resources.find_distributions(built, only=True)}
+    return any(
+        ident(dist) in current
+        for dist in pkg_resources.find_distributions(egg_path, only=True))
+
+
 _develop_distutils_scripts = {}
 
 
@@ -1459,7 +1478,7 @@ def develop(setup, dest,
         # when the .egg-link works: we would get the same develop dist twice
         # and might pick the one in `dest`, which scripts cannot import.
         # See https://github.com/buildout/buildout/issues/782
-        if not any(pkg_resources.find_distributions(egg_path, only=True)):
+        if not _has_current_metadata(egg_path, tmp3):
             _copy_metadata(tmp3, dest, undo)
 
         return egg_link
