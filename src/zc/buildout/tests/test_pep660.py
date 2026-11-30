@@ -103,10 +103,12 @@ eggs = aaa_pkg
         output = self.system(os.path.join('bin', 'buildout'))
         self.assertIn("Generated script", output)
 
-        with open(os.path.join('bin', 'aaa')) as f:
+        script_name = 'aaa-script.py' if zc.buildout.WINDOWS else 'aaa'
+        with open(os.path.join('bin', script_name)) as f:
             script = f.read()
-        self.assertIn(os.path.realpath('aaa_pkg'), script)
-        self.assertNotIn(os.path.realpath('develop-eggs'), script)
+        # The script contains the paths as repr, so check it that way:
+        self.assertIn(repr(os.path.realpath('aaa_pkg')), script)
+        self.assertNotIn(repr(os.path.realpath('develop-eggs')), script)
         self.assertIn('Hello from aaa_pkg',
                       self.system(os.path.join('bin', 'aaa')))
 
