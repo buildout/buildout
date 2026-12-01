@@ -1231,7 +1231,7 @@ def _rm(*paths):
             os.remove(path)
 
 
-def _create_egg_link(directory, dest, egg_name):
+def _create_egg_link(directory, dest, egg_name, built):
     """Create egg-link file.  Return the egg-link and the egg path in it.
 
     setuptools 80 basically removes its own 'setup.py develop' code, and
@@ -1250,19 +1250,36 @@ def _create_egg_link(directory, dest, egg_name):
 
     The relative setup.py path on the second line does not seem really used,
     but it should be there according to some checks, so let's try to get it
-    right.  There is only so much we can do, but we support two common cases:
-    a src-layout and a layout with the code starting at the same level as
-    the setup.py file.
+    right.
+
+    right.  We support two common cases: a src-layout and a layout with the
+    code starting at the same level as the setup.py file.
+
+    A `src` directory alone does not tell us which case we have: it might
+    contain something else, like the checkouts of mr.developer.  So first
+    ask the editable install in the `built` directory: setuptools leaves the
+    metadata next to the code, other backends have a .pth file with the path.
+    See https://github.com/buildout/buildout/issues/782
     """
-    egg_path = os.path.realpath(directory)
-    assert os.path.isdir(egg_path)
+    project_path = os.path.realpath(directory)
+    assert os.path.isdir(project_path)
     if not egg_name:
-        egg_name = os.path.basename(egg_path)
-    if 'src' in os.listdir(egg_path):
-        egg_path = os.path.join(egg_path, 'src')
-        setup_path = '..'
+        egg_name = os.path.basename(project_path)
+    src_path = os.path.join(project_path, 'src')
+    candidates = [project_path, src_path]
+    pth_paths = [os.path.realpath(path) for path in get_pth_paths(built)]
+    for path in candidates:
+        if _has_current_metadata(path, built):
+            egg_path = path
+            break
     else:
-        setup_path = '.'
+        if len(pth_paths) == 1 and pth_paths[0] in candidates:
+            egg_path = pth_paths[0]
+        elif os.path.isdir(src_path):
+            egg_path = src_path
+        else:
+            egg_path = project_path
+    setup_path = '.' if egg_path == project_path else '..'
     # Return TWO lines, so NO line ending on the last line.
     contents = f"{egg_path}\n{setup_path}"
     egg_link = os.path.join(dest, egg_name) + '.egg-link'
@@ -1469,7 +1486,8 @@ def develop(setup, dest,
 
         # For newer setuptools (80+) or other PEP 660 backends, we create an
         # .egg-link file ourselves.
-        egg_link, egg_path = _create_egg_link(directory, dest, egg_name)
+        egg_link, egg_path = _create_egg_link(
+            directory, dest, egg_name, tmp3)
         logger.debug("Successfully made editable install: %s", egg_link)
 
         # setuptools leaves an .egg-info in the source directory, so the

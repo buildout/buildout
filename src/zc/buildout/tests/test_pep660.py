@@ -156,6 +156,73 @@ eggs = bbb_pkg
         self.assertIn('Hello from bbb_pkg',
                       self.system(os.path.join('bin', 'bbb')))
 
+    def test_develop_setuptools_unrelated_src_dir(self):
+        """A `src` directory in the project does not have to contain the code.
+
+        It could contain the checkouts of mr.developer.
+        See https://github.com/buildout/buildout/issues/782
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('ccc_pkg')
+        self.mkdir('ccc_pkg', 'src')
+        self.mkdir('ccc_pkg', 'ccc_pkg')
+        self.write('ccc_pkg', 'ccc_pkg', '__init__.py',
+                   'def main(): print("Hello from ccc_pkg")\n')
+        self.write('ccc_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='ccc_pkg',
+    version='1.0',
+    packages=['ccc_pkg'],
+    entry_points={'console_scripts': ['ccc = ccc_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = ccc_pkg
+parts = ccc
+
+[ccc]
+recipe = zc.recipe.egg
+eggs = ccc_pkg
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        with open(os.path.join('develop-eggs', 'ccc_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(), [os.path.realpath('ccc_pkg'), '.'])
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, [])
+        self.assertIn('Hello from ccc_pkg',
+                      self.system(os.path.join('bin', 'ccc')))
+
+    def test_develop_hatchling_unrelated_src_dir(self):
+        """An unrelated `src` directory is ignored for other backends, too."""
+        self.mkdir('ddd_pkg')
+        self.mkdir('ddd_pkg', 'src')
+        self.mkdir('ddd_pkg', 'ddd_pkg')
+        self.write('ddd_pkg', 'ddd_pkg', '__init__.py', '')
+        self.write('ddd_pkg', 'pyproject.toml', """
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ddd_pkg"
+version = "1.0"
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = ddd_pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        with open(os.path.join('develop-eggs', 'ddd_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(), [os.path.realpath('ddd_pkg'), '.'])
+
     def test_develop_ignores_stale_egg_info(self):
         """A stale .egg-info in the source checkout does not hide the metadata.
 
