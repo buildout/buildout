@@ -70,5 +70,214 @@ parts =
             if 'BUILDOUT_TESTING_SHOW_PEP660' in os.environ:
                 del os.environ['BUILDOUT_TESTING_SHOW_PEP660']
 
+    def test_develop_setuptools_script_path(self):
+        """Scripts get the source checkout on sys.path, not develop-eggs.
+
+        See https://github.com/buildout/buildout/issues/782
+        The directory name sorts before 'develop-eggs' on purpose: we used
+        to pick the dist with the alphabetically higher location.
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('aaa_pkg')
+        self.mkdir('aaa_pkg', 'aaa_pkg')
+        self.write('aaa_pkg', 'aaa_pkg', '__init__.py',
+                   'def main(): print("Hello from aaa_pkg")\n')
+        self.write('aaa_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='aaa_pkg',
+    version='1.0',
+    packages=['aaa_pkg'],
+    entry_points={'console_scripts': ['aaa = aaa_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = aaa_pkg
+parts = aaa
+
+[aaa]
+recipe = zc.recipe.egg
+eggs = aaa_pkg
+""")
+        output = self.system(os.path.join('bin', 'buildout'))
+        self.assertIn("Generated script", output)
+
+        script_name = 'aaa-script.py' if zc.buildout.WINDOWS else 'aaa'
+        with open(os.path.join('bin', script_name)) as f:
+            script = f.read()
+        # The script contains the paths as repr and, on Windows, in lower
+        # case, so check it that way:
+        def in_script(path):
+            return repr(os.path.normcase(os.path.realpath(path)))
+
+        self.assertIn(in_script('aaa_pkg'), script)
+        self.assertNotIn(in_script('develop-eggs'), script)
+        self.assertIn('Hello from aaa_pkg',
+                      self.system(os.path.join('bin', 'aaa')))
+
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, [])
+
+    def test_develop_setuptools_package_dir_script_path(self):
+        """Scripts can import a setuptools package with a custom package_dir.
+
+        The egg-info ends up in 'lib', not at the egg-link target, so the
+        metadata and finder must still be copied to develop-eggs.
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('bbb_pkg')
+        self.mkdir('bbb_pkg', 'lib')
+        self.mkdir('bbb_pkg', 'lib', 'bbb_pkg')
+        self.write('bbb_pkg', 'lib', 'bbb_pkg', '__init__.py',
+                   'def main(): print("Hello from bbb_pkg")\n')
+        self.write('bbb_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='bbb_pkg',
+    version='1.0',
+    package_dir={'': 'lib'},
+    packages=['bbb_pkg'],
+    entry_points={'console_scripts': ['bbb = bbb_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = bbb_pkg
+parts = bbb
+
+[bbb]
+recipe = zc.recipe.egg
+eggs = bbb_pkg
+""")
+        output = self.system(os.path.join('bin', 'buildout'))
+        self.assertIn("Generated script", output)
+        self.assertIn('Hello from bbb_pkg',
+                      self.system(os.path.join('bin', 'bbb')))
+
+    def test_develop_setuptools_unrelated_src_dir(self):
+        """A `src` directory in the project does not have to contain the code.
+
+        It could contain the checkouts of mr.developer.
+        See https://github.com/buildout/buildout/issues/782
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('ccc_pkg')
+        self.mkdir('ccc_pkg', 'src')
+        self.mkdir('ccc_pkg', 'ccc_pkg')
+        self.write('ccc_pkg', 'ccc_pkg', '__init__.py',
+                   'def main(): print("Hello from ccc_pkg")\n')
+        self.write('ccc_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='ccc_pkg',
+    version='1.0',
+    packages=['ccc_pkg'],
+    entry_points={'console_scripts': ['ccc = ccc_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = ccc_pkg
+parts = ccc
+
+[ccc]
+recipe = zc.recipe.egg
+eggs = ccc_pkg
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        with open(os.path.join('develop-eggs', 'ccc_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(), [os.path.realpath('ccc_pkg'), '.'])
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, [])
+        self.assertIn('Hello from ccc_pkg',
+                      self.system(os.path.join('bin', 'ccc')))
+
+    def test_develop_hatchling_unrelated_src_dir(self):
+        """An unrelated `src` directory is ignored for other backends, too."""
+        self.mkdir('ddd_pkg')
+        self.mkdir('ddd_pkg', 'src')
+        self.mkdir('ddd_pkg', 'ddd_pkg')
+        self.write('ddd_pkg', 'ddd_pkg', '__init__.py', '')
+        self.write('ddd_pkg', 'pyproject.toml', """
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ddd_pkg"
+version = "1.0"
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = ddd_pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        with open(os.path.join('develop-eggs', 'ddd_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(), [os.path.realpath('ddd_pkg'), '.'])
+
+    def test_develop_ignores_stale_egg_info(self):
+        """A stale .egg-info in the source checkout does not hide the metadata.
+
+        It could be left over from the time before the project switched to
+        another build backend.
+        """
+        self.mkdir('stale_pkg')
+        self.mkdir('stale_pkg', 'stale_pkg')
+        self.write('stale_pkg', 'stale_pkg', '__init__.py', '')
+        self.mkdir('stale_pkg', 'stale_pkg.egg-info')
+        self.write('stale_pkg', 'stale_pkg.egg-info', 'PKG-INFO',
+                   'Metadata-Version: 2.1\nName: stale_pkg\nVersion: 1.0\n')
+        self.write('stale_pkg', 'pyproject.toml', """
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stale_pkg"
+version = "2.0"
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = stale_pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, ['stale_pkg-2.0.dist-info'])
+
+    def test_develop_setuptools_dotted_name(self):
+        """The .egg-info of a project with a dotted name counts as current.
+
+        The .egg-info is named 'aaa.pkg', the built .dist-info 'aaa_pkg'.
+        """
+        self.mkdir('aaa.pkg')
+        self.mkdir('aaa.pkg', 'aaapkg')
+        self.write('aaa.pkg', 'aaapkg', '__init__.py', '')
+        self.write('aaa.pkg', 'setup.py', """
+from setuptools import setup
+setup(name='aaa.pkg', version='1.0', packages=['aaapkg'])
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = aaa.pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, [])
+
+
 if __name__ == '__main__':
     unittest.main()
