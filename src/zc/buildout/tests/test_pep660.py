@@ -106,9 +106,13 @@ eggs = aaa_pkg
         script_name = 'aaa-script.py' if zc.buildout.WINDOWS else 'aaa'
         with open(os.path.join('bin', script_name)) as f:
             script = f.read()
-        # The script contains the paths as repr, so check it that way:
-        self.assertIn(repr(os.path.realpath('aaa_pkg')), script)
-        self.assertNotIn(repr(os.path.realpath('develop-eggs')), script)
+        # The script contains the paths as repr and, on Windows, in lower
+        # case, so check it that way:
+        def in_script(path):
+            return repr(os.path.normcase(os.path.realpath(path)))
+
+        self.assertIn(in_script('aaa_pkg'), script)
+        self.assertNotIn(in_script('develop-eggs'), script)
         self.assertIn('Hello from aaa_pkg',
                       self.system(os.path.join('bin', 'aaa')))
 
