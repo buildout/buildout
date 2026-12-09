@@ -1,6 +1,7 @@
 import unittest
 import zc.buildout.testing
 import os
+import time
 
 class TestPEP660(unittest.TestCase):
 
@@ -254,6 +255,87 @@ parts =
         dist_infos = [d for d in os.listdir('develop-eggs')
                       if d.endswith('.dist-info')]
         self.assertEqual(dist_infos, ['stale_pkg-2.0.dist-info'])
+
+    def write_old_egg_info(self, *path):
+        """Write an .egg-info, which looks like it was built an hour ago."""
+        name, version = path[-1][:-len('.egg-info')], '1.0'
+        self.mkdir(*path)
+        self.write(*path, 'PKG-INFO',
+                   f'Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n')
+        an_hour_ago = time.time() - 3600
+        for target in [os.path.join(*path, 'PKG-INFO'), os.path.join(*path)]:
+            os.utime(target, (an_hour_ago, an_hour_ago))
+
+    def test_develop_ignores_stale_egg_info_same_version(self):
+        """A stale .egg-info with the current version does not hide metadata.
+
+        This can happen with a version like 1.0.dev0, which stays the same
+        while the project switches to another build backend.
+        """
+        self.mkdir('stale_pkg')
+        self.mkdir('stale_pkg', 'stale_pkg')
+        self.write('stale_pkg', 'stale_pkg', '__init__.py', '')
+        self.write_old_egg_info('stale_pkg', 'stale_pkg.egg-info')
+        self.write('stale_pkg', 'pyproject.toml', """
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "stale_pkg"
+version = "1.0"
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = stale_pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, ['stale_pkg-1.0.dist-info'])
+
+    def test_develop_setuptools_stale_egg_info_in_project_root(self):
+        """A stale .egg-info in the project root does not hide the src-layout.
+
+        It could be left over from the time before the project moved its
+        code to `src`.
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('eee_pkg')
+        self.mkdir('eee_pkg', 'src')
+        self.mkdir('eee_pkg', 'src', 'eee_pkg')
+        self.write('eee_pkg', 'src', 'eee_pkg', '__init__.py',
+                   'def main(): print("Hello from eee_pkg")\n')
+        self.write_old_egg_info('eee_pkg', 'eee_pkg.egg-info')
+        self.write('eee_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='eee_pkg',
+    version='1.0',
+    package_dir={'': 'src'},
+    packages=['eee_pkg'],
+    entry_points={'console_scripts': ['eee = eee_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = eee_pkg
+parts = eee
+
+[eee]
+recipe = zc.recipe.egg
+eggs = eee_pkg
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        with open(os.path.join('develop-eggs', 'eee_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(),
+                [os.path.realpath(os.path.join('eee_pkg', 'src')), '..'])
+        self.assertIn('Hello from eee_pkg',
+                      self.system(os.path.join('bin', 'eee')))
 
     def test_develop_setuptools_dotted_name(self):
         """The .egg-info of a project with a dotted name counts as current.

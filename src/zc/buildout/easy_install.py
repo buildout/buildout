@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import zc.buildout
 import zc.buildout.rmtree
@@ -1231,7 +1232,7 @@ def _rm(*paths):
             os.remove(path)
 
 
-def _create_egg_link(directory, dest, egg_name, built):
+def _create_egg_link(directory, dest, egg_name, built, since):
     """Create egg-link file.  Return the egg-link and the egg path in it.
 
     setuptools 80 basically removes its own 'setup.py develop' code, and
@@ -1269,7 +1270,7 @@ def _create_egg_link(directory, dest, egg_name, built):
     candidates = [project_path, src_path]
     pth_paths = [os.path.realpath(path) for path in get_pth_paths(built)]
     for path in candidates:
-        if _has_current_metadata(path, built):
+        if _has_current_metadata(path, built, since):
             egg_path = path
             break
     else:
@@ -1328,22 +1329,32 @@ def _copy_metadata(src, dest, undo):
         os.rename(old, new)
 
 
-def _has_current_metadata(egg_path, built):
+def _has_current_metadata(egg_path, built, since):
     """Does `egg_path` contain the metadata of the project built in `built`?
 
     A dist merely being there is not enough: it could be a stale .egg-info
-    left over from an earlier build with another build backend.  So compare
-    name and version with the freshly built metadata.
+    left over from an earlier build, for example with another build backend
+    or another layout.  So compare name and version with the freshly built
+    metadata, and check that it was written by the build started at `since`.
     """
     def ident(dist):
         name = re.sub(r'[-_.]+', '-', dist.project_name).lower()
         return name, dist.parsed_version
 
+    def is_fresh(dist):
+        # A PKG-INFO file has a `path`, a metadata directory an `egg_info`.
+        path = getattr(dist, 'egg_info', None) or dist._provider.path
+        files = [path]
+        if os.path.isdir(path):
+            files.extend(os.path.join(path, name) for name in os.listdir(path))
+        # Allow for file systems with coarse timestamps.
+        return max(map(os.path.getmtime, files)) >= since - 2
+
     current = {
         ident(dist)
         for dist in pkg_resources.find_distributions(built, only=True)}
     return any(
-        ident(dist) in current
+        ident(dist) in current and is_fresh(dist)
         for dist in pkg_resources.find_distributions(egg_path, only=True))
 
 
@@ -1467,6 +1478,7 @@ def develop(setup, dest,
         tmp3 = tempfile.mkdtemp('build', dir=dest)
         undo.append(lambda : zc.buildout.rmtree.rmtree(tmp3))
 
+        build_start = time.time()
         egg_name = call_pip_install(directory.as_uri(), tmp3, editable=True)
 
         # output = get_subprocess_output(args)
@@ -1487,7 +1499,7 @@ def develop(setup, dest,
         # For newer setuptools (80+) or other PEP 660 backends, we create an
         # .egg-link file ourselves.
         egg_link, egg_path = _create_egg_link(
-            directory, dest, egg_name, tmp3)
+            directory, dest, egg_name, tmp3, build_start)
         logger.debug("Successfully made editable install: %s", egg_link)
 
         # setuptools leaves an .egg-info in the source directory, so the
@@ -1496,7 +1508,7 @@ def develop(setup, dest,
         # when the .egg-link works: we would get the same develop dist twice
         # and might pick the one in `dest`, which scripts cannot import.
         # See https://github.com/buildout/buildout/issues/782
-        if not _has_current_metadata(egg_path, tmp3):
+        if not _has_current_metadata(egg_path, tmp3, build_start):
             _copy_metadata(tmp3, dest, undo)
 
         return egg_link
