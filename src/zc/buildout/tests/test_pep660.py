@@ -124,8 +124,8 @@ eggs = aaa_pkg
     def test_develop_setuptools_package_dir_script_path(self):
         """Scripts can import a setuptools package with a custom package_dir.
 
-        The egg-info ends up in 'lib', not at the egg-link target, so the
-        metadata and finder must still be copied to develop-eggs.
+        The .pth file and the .egg-info both point to 'lib', so the egg-link
+        does too, and nothing needs to be copied to develop-eggs.
         """
         zc.buildout.testing.install_develop('zc.recipe.egg', self)
         self.mkdir('bbb_pkg')
@@ -156,6 +156,13 @@ eggs = bbb_pkg
         self.assertIn("Generated script", output)
         self.assertIn('Hello from bbb_pkg',
                       self.system(os.path.join('bin', 'bbb')))
+        with open(os.path.join('develop-eggs', 'bbb_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(),
+                [os.path.realpath(os.path.join('bbb_pkg', 'lib')), '..'])
+        dist_infos = [d for d in os.listdir('develop-eggs')
+                      if d.endswith('.dist-info')]
+        self.assertEqual(dist_infos, [])
 
     def test_develop_setuptools_unrelated_src_dir(self):
         """A `src` directory in the project does not have to contain the code.
@@ -223,6 +230,41 @@ parts =
         with open(os.path.join('develop-eggs', 'ddd_pkg.egg-link')) as f:
             self.assertEqual(
                 f.read().splitlines(), [os.path.realpath('ddd_pkg'), '.'])
+
+    def test_develop_hatchling_dev_mode_dirs_and_unrelated_src_dir(self):
+        """The .pth path wins, also when it is neither the project nor `src`.
+        """
+        self.mkdir('fff_pkg')
+        self.mkdir('fff_pkg', 'src')
+        self.mkdir('fff_pkg', 'lib')
+        self.mkdir('fff_pkg', 'lib', 'fff_pkg')
+        self.write('fff_pkg', 'lib', 'fff_pkg', '__init__.py', '')
+        self.write('fff_pkg', 'pyproject.toml', """
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fff_pkg"
+version = "1.0"
+
+[tool.hatch.build]
+dev-mode-dirs = ["lib"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["lib/fff_pkg"]
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = fff_pkg
+parts =
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        with open(os.path.join('develop-eggs', 'fff_pkg.egg-link')) as f:
+            self.assertEqual(
+                f.read().splitlines(),
+                [os.path.realpath(os.path.join('fff_pkg', 'lib')), '..'])
 
     def test_develop_ignores_stale_egg_info(self):
         """A stale .egg-info in the source checkout does not hide the metadata.

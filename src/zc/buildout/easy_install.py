@@ -1258,8 +1258,9 @@ def _create_egg_link(directory, dest, egg_name, built, since):
 
     A `src` directory alone does not tell us which case we have: it might
     contain something else, like the checkouts of mr.developer.  So first
-    ask the editable install in the `built` directory: setuptools leaves the
-    metadata next to the code, other backends have a .pth file with the path.
+    ask the editable install in the `built` directory: a .pth file with a
+    single path tells us where the code is, also when it is somewhere else,
+    like `lib`.  Otherwise setuptools leaves the metadata next to the code.
     See https://github.com/buildout/buildout/issues/782
     """
     project_path = os.path.realpath(directory)
@@ -1267,20 +1268,24 @@ def _create_egg_link(directory, dest, egg_name, built, since):
     if not egg_name:
         egg_name = os.path.basename(project_path)
     src_path = os.path.join(project_path, 'src')
-    candidates = [project_path, src_path]
     pth_paths = [os.path.realpath(path) for path in get_pth_paths(built)]
-    for path in candidates:
-        if _has_current_metadata(path, built, since):
-            egg_path = path
-            break
+    if len(pth_paths) == 1:
+        egg_path = pth_paths[0]
     else:
-        if len(pth_paths) == 1 and pth_paths[0] in candidates:
-            egg_path = pth_paths[0]
-        elif os.path.isdir(src_path):
-            egg_path = src_path
+        for path in [project_path, src_path]:
+            if _has_current_metadata(path, built, since):
+                egg_path = path
+                break
         else:
-            egg_path = project_path
-    setup_path = '.' if egg_path == project_path else '..'
+            if os.path.isdir(src_path):
+                egg_path = src_path
+            else:
+                egg_path = project_path
+    try:
+        setup_path = os.path.relpath(project_path, egg_path)
+    except ValueError:
+        # Windows: the code is on another drive than the project.
+        setup_path = project_path
     # Return TWO lines, so NO line ending on the last line.
     contents = f"{egg_path}\n{setup_path}"
     egg_link = os.path.join(dest, egg_name) + '.egg-link'
