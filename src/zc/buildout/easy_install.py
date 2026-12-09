@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import zc.buildout
 import zc.buildout.rmtree
@@ -1231,8 +1232,8 @@ def _rm(*paths):
             os.remove(path)
 
 
-def _create_egg_link(directory, dest, egg_name):
-    """Create egg-link file.
+def _create_egg_link(directory, dest, egg_name, built, since):
+    """Create egg-link file.  Return the egg-link and the egg path in it.
 
     setuptools 80 basically removes its own 'setup.py develop' code, and
     replaces it with 'pip install -e' (which then calls setuptools again,
@@ -1250,25 +1251,47 @@ def _create_egg_link(directory, dest, egg_name):
 
     The relative setup.py path on the second line does not seem really used,
     but it should be there according to some checks, so let's try to get it
-    right.  There is only so much we can do, but we support two common cases:
-    a src-layout and a layout with the code starting at the same level as
-    the setup.py file.
+    right.
+
+    We support two common cases: a src-layout and a layout with the
+    code starting at the same level as the setup.py file.
+
+    A `src` directory alone does not tell us which case we have: it might
+    contain something else, like the checkouts of mr.developer.  So first
+    ask the editable install in the `built` directory: a .pth file with a
+    single path tells us where the code is, also when it is somewhere else,
+    like `lib`.  Otherwise setuptools leaves the metadata next to the code.
+    See https://github.com/buildout/buildout/issues/782
     """
-    egg_path = os.path.realpath(directory)
-    assert os.path.isdir(egg_path)
+    project_path = os.path.realpath(directory)
+    assert os.path.isdir(project_path)
     if not egg_name:
-        egg_name = os.path.basename(egg_path)
-    if 'src' in os.listdir(egg_path):
-        egg_path = os.path.join(egg_path, 'src')
-        setup_path = '..'
+        egg_name = os.path.basename(project_path)
+    src_path = os.path.join(project_path, 'src')
+    pth_paths = [os.path.realpath(path) for path in get_pth_paths(built)]
+    if len(pth_paths) == 1:
+        egg_path = pth_paths[0]
     else:
-        setup_path = '.'
+        for path in [project_path, src_path]:
+            if _has_current_metadata(path, built, since):
+                egg_path = path
+                break
+        else:
+            if os.path.isdir(src_path):
+                egg_path = src_path
+            else:
+                egg_path = project_path
+    try:
+        setup_path = os.path.relpath(project_path, egg_path)
+    except ValueError:
+        # Windows: the code is on another drive than the project.
+        setup_path = project_path
     # Return TWO lines, so NO line ending on the last line.
     contents = f"{egg_path}\n{setup_path}"
     egg_link = os.path.join(dest, egg_name) + '.egg-link'
     with open(egg_link, "w") as myfile:
         myfile.write(contents)
-    return egg_link
+    return egg_link, egg_path
 
 
 def _copyeggs(src, dest, suffix, undo):
@@ -1296,12 +1319,16 @@ def _copyeggs(src, dest, suffix, undo):
         return new
 
 
-def _copy_metadata(src, dest, undo):
+def _copy_metadata(src, dest, undo, dists=True):
+    """Copy the metadata, .pth files and finders of an editable install.
+
+    With `dists=False` leave out the .dist-info and .egg-info directories.
+    """
     for name in os.listdir(src):
         if name == '__pycache__':
             continue
-        if not (name.endswith('.dist-info') or
-                name.endswith('.egg-info') or
+        is_dist = name.endswith('.dist-info') or name.endswith('.egg-info')
+        if not ((dists and is_dist) or
                 name.endswith('.pth') or
                 (name.startswith('__editable__') and name.endswith('.py'))):
             continue
@@ -1309,6 +1336,35 @@ def _copy_metadata(src, dest, undo):
         _rm(new)
         old = os.path.join(src, name)
         os.rename(old, new)
+
+
+def _has_current_metadata(egg_path, built, since):
+    """Does `egg_path` contain the metadata of the project built in `built`?
+
+    A dist merely being there is not enough: it could be a stale .egg-info
+    left over from an earlier build, for example with another build backend
+    or another layout.  So compare name and version with the freshly built
+    metadata, and check that it was written by the build started at `since`.
+    """
+    def ident(dist):
+        name = re.sub(r'[-_.]+', '-', dist.project_name).lower()
+        return name, dist.parsed_version
+
+    def is_fresh(dist):
+        # A PKG-INFO file has a `path`, a metadata directory an `egg_info`.
+        path = getattr(dist, 'egg_info', None) or dist._provider.path
+        files = [path]
+        if os.path.isdir(path):
+            files.extend(os.path.join(path, name) for name in os.listdir(path))
+        # Allow for file systems with coarse timestamps.
+        return max(map(os.path.getmtime, files)) >= since - 2
+
+    current = {
+        ident(dist)
+        for dist in pkg_resources.find_distributions(built, only=True)}
+    return any(
+        ident(dist) in current and is_fresh(dist)
+        for dist in pkg_resources.find_distributions(egg_path, only=True))
 
 
 _develop_distutils_scripts = {}
@@ -1431,6 +1487,7 @@ def develop(setup, dest,
         tmp3 = tempfile.mkdtemp('build', dir=dest)
         undo.append(lambda : zc.buildout.rmtree.rmtree(tmp3))
 
+        build_start = time.time()
         egg_name = call_pip_install(directory.as_uri(), tmp3, editable=True)
 
         # output = get_subprocess_output(args)
@@ -1448,16 +1505,26 @@ def develop(setup, dest,
             logger.debug("Successfully made editable install: %s", egg_link)
             return egg_link
 
-        # For newer setuptools (80+) or other PEP 660 backends, we copy
-        # the metadata and finders to the destination.
-        _copy_metadata(tmp3, dest, undo)
-        _detect_distutils_scripts(tmp3)
+        # For newer setuptools (80+) or other PEP 660 backends, we create an
+        # .egg-link file ourselves.
+        egg_link, egg_path = _create_egg_link(
+            directory, dest, egg_name, tmp3, build_start)
+        logger.debug("Successfully made editable install: %s", egg_link)
 
-        # We also create an .egg-link file for backward compatibility with
-        # existing tests and tools that expect it.
-        egg_link = _create_egg_link(directory, dest, egg_name)
-        if egg_link:
-            logger.debug("Successfully made editable install: %s", egg_link)
+        # setuptools leaves an .egg-info in the source directory, so the
+        # .egg-link is enough.  Other backends (like hatchling) don't, so we
+        # need the metadata and finders in the destination.  Never copy the
+        # metadata when the .egg-link works: we would get the same develop
+        # dist twice and might pick the one in `dest`, which scripts cannot
+        # import.  See https://github.com/buildout/buildout/issues/782
+        # The .egg-link has only one path, so copy the metadata anyway if
+        # the .pth files have more: scripts find them next to the metadata.
+        # Always copy .pth files and finders: buildout itself uses them.
+        pth_paths = {os.path.realpath(path) for path in get_pth_paths(tmp3)}
+        _copy_metadata(
+            tmp3, dest, undo,
+            dists=bool(pth_paths - {egg_path})
+            or not _has_current_metadata(egg_path, tmp3, build_start))
 
         return egg_link
 
