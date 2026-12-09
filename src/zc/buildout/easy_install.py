@@ -1252,7 +1252,7 @@ def _create_egg_link(directory, dest, egg_name, built):
     but it should be there according to some checks, so let's try to get it
     right.
 
-    right.  We support two common cases: a src-layout and a layout with the
+    We support two common cases: a src-layout and a layout with the
     code starting at the same level as the setup.py file.
 
     A `src` directory alone does not tell us which case we have: it might
