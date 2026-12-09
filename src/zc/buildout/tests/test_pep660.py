@@ -164,6 +164,51 @@ eggs = bbb_pkg
                       if d.endswith('.dist-info')]
         self.assertEqual(dist_infos, [])
 
+    def test_develop_setuptools_finder_is_kept(self):
+        """The .pth file and finder are copied, even when the metadata is not.
+
+        With more than one package_dir, setuptools uses a finder instead of
+        a .pth file with a path.  Buildout itself uses it.
+        """
+        zc.buildout.testing.install_develop('zc.recipe.egg', self)
+        self.mkdir('ggg_pkg')
+        self.mkdir('ggg_pkg', 'src')
+        self.mkdir('ggg_pkg', 'src', 'ggg_pkg')
+        self.mkdir('ggg_pkg', 'extra')
+        self.write('ggg_pkg', 'src', 'ggg_pkg', '__init__.py',
+                   'def main(): print("Hello from ggg_pkg")\n')
+        self.write('ggg_pkg', 'extra', '__init__.py', '')
+        self.write('ggg_pkg', 'setup.py', """
+from setuptools import setup
+setup(
+    name='ggg_pkg',
+    version='1.0',
+    package_dir={'': 'src', 'extra': 'extra'},
+    packages=['ggg_pkg', 'extra'],
+    entry_points={'console_scripts': ['ggg = ggg_pkg:main']},
+)
+""")
+        self.write('buildout.cfg', """
+[buildout]
+develop = ggg_pkg
+parts = ggg
+
+[ggg]
+recipe = zc.recipe.egg
+eggs = ggg_pkg
+""")
+        self.system(os.path.join('bin', 'buildout'))
+
+        dev_eggs = os.listdir('develop-eggs')
+        self.assertEqual(
+            [d for d in dev_eggs if d.endswith('.dist-info')], [])
+        self.assertEqual(
+            [d for d in dev_eggs if d.endswith('.pth')],
+            ['__editable__.ggg_pkg-1.0.pth'])
+        self.assertIn('__editable___ggg_pkg_1_0_finder.py', dev_eggs)
+        self.assertIn('Hello from ggg_pkg',
+                      self.system(os.path.join('bin', 'ggg')))
+
     def test_develop_setuptools_unrelated_src_dir(self):
         """A `src` directory in the project does not have to contain the code.
 

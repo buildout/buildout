@@ -1319,12 +1319,16 @@ def _copyeggs(src, dest, suffix, undo):
         return new
 
 
-def _copy_metadata(src, dest, undo):
+def _copy_metadata(src, dest, undo, dists=True):
+    """Copy the metadata, .pth files and finders of an editable install.
+
+    With `dists=False` leave out the .dist-info and .egg-info directories.
+    """
     for name in os.listdir(src):
         if name == '__pycache__':
             continue
-        if not (name.endswith('.dist-info') or
-                name.endswith('.egg-info') or
+        is_dist = name.endswith('.dist-info') or name.endswith('.egg-info')
+        if not ((dists and is_dist) or
                 name.endswith('.pth') or
                 (name.startswith('__editable__') and name.endswith('.py'))):
             continue
@@ -1509,12 +1513,18 @@ def develop(setup, dest,
 
         # setuptools leaves an .egg-info in the source directory, so the
         # .egg-link is enough.  Other backends (like hatchling) don't, so we
-        # need the metadata and finders in the destination.  Never copy them
-        # when the .egg-link works: we would get the same develop dist twice
-        # and might pick the one in `dest`, which scripts cannot import.
-        # See https://github.com/buildout/buildout/issues/782
-        if not _has_current_metadata(egg_path, tmp3, build_start):
-            _copy_metadata(tmp3, dest, undo)
+        # need the metadata and finders in the destination.  Never copy the
+        # metadata when the .egg-link works: we would get the same develop
+        # dist twice and might pick the one in `dest`, which scripts cannot
+        # import.  See https://github.com/buildout/buildout/issues/782
+        # The .egg-link has only one path, so copy the metadata anyway if
+        # the .pth files have more: scripts find them next to the metadata.
+        # Always copy .pth files and finders: buildout itself uses them.
+        pth_paths = {os.path.realpath(path) for path in get_pth_paths(tmp3)}
+        _copy_metadata(
+            tmp3, dest, undo,
+            dists=bool(pth_paths - {egg_path})
+            or not _has_current_metadata(egg_path, tmp3, build_start))
 
         return egg_link
 
