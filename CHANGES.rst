@@ -8,6 +8,17 @@ Change History
 
 .. towncrier release notes start
 
+6.1.1 (2026-12-18)
+------------------
+
+Bug fixes:
+
+
+- Fix generated scripts having ``develop-eggs`` instead of the source checkout
+  in ``sys.path`` for some develop eggs.
+  [icemac] (#782)
+
+
 6.1.0 (2026-11-06)
 ------------------
 
